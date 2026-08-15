@@ -299,6 +299,87 @@ $sceneTabWidth: 450px;
     }
   }
 
+  // AB loop start/end/loop controls, collapsed into a popup menu (styled to
+  // match .vjs-source-selector) so they don't overflow the control bar like
+  // the videojs-abloop plugin's own inline buttons used to
+  .vjs-ab-loop-selector {
+    &.vjs-hover .vjs-menu {
+      display: none;
+    }
+
+    .vjs-menu {
+      left: auto;
+      right: 0;
+    }
+
+    .vjs-menu li {
+      font-size: 0.8em;
+      white-space: nowrap;
+    }
+
+    .vjs-menu-content {
+      width: 12em;
+    }
+
+    .vjs-button > .vjs-icon-placeholder::before {
+      content: "\f116";
+      font-family: VideoJS;
+    }
+
+    &.vjs-ab-loop-active .vjs-button > .vjs-icon-placeholder::before {
+      color: $link-color;
+    }
+  }
+
+  // Toggle for autoplaying the next scene in the queue, kept visible on
+  // mobile since that's the whole point of surfacing it in the player
+  .vjs-continue-toggle {
+    &::before {
+      content: "\221e";
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 1.3em;
+      font-weight: bold;
+      opacity: 0.5;
+    }
+
+    &.vjs-continue-toggle-active::before {
+      color: $link-color;
+      opacity: 1;
+    }
+  }
+
+  // Collapses the playback-rate and quality buttons on narrow screens (see
+  // the max-width: 480px block below) - hidden otherwise. Styled to match
+  // .vjs-source-selector, the button it's standing in for at that width.
+  .vjs-more-options-selector {
+    display: none;
+
+    &.vjs-hover .vjs-menu {
+      display: none;
+    }
+
+    .vjs-menu {
+      left: auto;
+      right: 0;
+    }
+
+    .vjs-menu li {
+      font-size: 0.8em;
+      white-space: nowrap;
+    }
+
+    .vjs-menu-content {
+      width: 10em;
+    }
+
+    .vjs-button > .vjs-icon-placeholder::before {
+      content: "\22ee";
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 1.2em;
+      font-weight: bold;
+    }
+  }
+
   .vjs-marker {
     background-color: rgba(33, 33, 33, 0.8);
     bottom: 0;
@@ -403,6 +484,22 @@ $sceneTabWidth: 450px;
     }
   }
 
+  // on narrow phones there still isn't room for every icon, so fold the
+  // playback-rate and quality buttons into the "more options" popup instead
+  // of leaving them to overflow the bar
+  @media (max-width: 480px) {
+    .vjs-control-bar {
+      .vjs-playback-rate,
+      .vjs-source-selector {
+        display: none;
+      }
+
+      .vjs-more-options-selector {
+        display: block;
+      }
+    }
+  }
+
   // make controls a little more compact on smaller screens
   @media (max-width: 768px) {
     .vjs-control-bar {
@@ -431,7 +528,9 @@ $sceneTabWidth: 450px;
         width: 1.4em;
       }
 
-      .vjs-source-selector .vjs-menu {
+      .vjs-source-selector .vjs-menu,
+      .vjs-ab-loop-selector .vjs-menu,
+      .vjs-more-options-selector .vjs-menu {
         z-index: 9999;
       }
     }
@@ -444,12 +543,22 @@ $sceneTabWidth: 450px;
       }
     }
 
+    .vjs-ab-loop-selector .vjs-menu {
+      width: 12em;
+    }
+
+    .vjs-more-options-selector .vjs-menu {
+      width: 10em;
+    }
+
     .vjs-playback-rate .vjs-playback-rate-value {
       font-size: 1em;
       line-height: 2.97;
     }
 
-    .vjs-source-selector {
+    .vjs-source-selector,
+    .vjs-ab-loop-selector,
+    .vjs-more-options-selector {
       .vjs-menu li {
         font-size: 10px;
       }

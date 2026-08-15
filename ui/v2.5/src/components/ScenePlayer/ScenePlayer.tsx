@@ -17,6 +17,9 @@ import "./PlaylistButtons";
 import "./source-selector";
 import "./persist-volume";
 import "./autostart-button";
+import "./ab-loop-controls";
+import "./continue-toggle";
+import "./overflow-menu";
 import MarkersPlugin, { type IMarker } from "./markers";
 void MarkersPlugin;
 import "./vtt-thumbnails";
@@ -41,7 +44,7 @@ import {
 } from "src/hooks/Interactive/context";
 import { SceneInteractiveStatus } from "src/hooks/Interactive/status";
 import { languageMap } from "src/utils/caption";
-import { VIDEO_PLAYER_ID } from "./util";
+import { PLAYBACK_RATES, VIDEO_PLAYER_ID } from "./util";
 
 // @ts-expect-error
 import airplay from "@silvermine/videojs-airplay";
@@ -228,6 +231,8 @@ interface IScenePlayerProps {
   onComplete: () => void;
   onNext: () => void;
   onPrevious: () => void;
+  continuePlaylist: boolean;
+  setContinuePlaylist: (value: boolean) => void;
 }
 
 export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
@@ -242,6 +247,8 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
     onComplete,
     onNext,
     onPrevious,
+    continuePlaylist,
+    setContinuePlaylist,
   }) => {
     const { configuration } = useConfigurationContext();
     const interfaceConfig = configuration?.interface;
@@ -366,7 +373,7 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
           },
         },
         nativeControlsForTouch: false,
-        playbackRates: [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2],
+        playbackRates: PLAYBACK_RATES,
         inactivityTimeout: 700,
         preload: "none",
         playsinline: true,
@@ -406,8 +413,23 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
             loopIfAfterEnd: true,
             pauseAfterLooping: false,
             pauseBeforeLooping: false,
-            createButtons: uiConfig?.showAbLoopControls ?? false,
+            // buttons are provided by the abLoopControls plugin below instead,
+            // since the plugin's own buttons overflow the control bar on mobile
+            createButtons: false,
           },
+          abLoopControls: {
+            enabled: uiConfig?.showAbLoopControls ?? false,
+          },
+          continueToggle: {
+            // initial value only - kept in sync by the dedicated effect below,
+            // so toggling it doesn't need to re-initialize the whole player
+            enabled: false,
+          },
+          // collapses the playback-rate and quality buttons into a single
+          // "more options" popup below a width threshold (see styles.scss);
+          // must come after sourceSelector above, since it reads from it
+          // synchronously as soon as it's constructed
+          overflowMenu: {},
           mediaSession: {},
           wakeSentinel: {},
         },
@@ -420,6 +442,12 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
       videoRef.current!.appendChild(videoEl);
 
       const vjs = videojs(videoEl, options);
+
+      // notify the abLoopControls button of state changes made via any path
+      // (its own menu, the "L" hotkey, marker clicks, etc.)
+      vjs.abLoopPlugin.onOptionsChange = (_details, _api, player) => {
+        player.trigger("abloopchange");
+      };
 
       /* biome-ignore lint/suspicious/noExplicitAny: intentional */
       const settings = (vjs as any).textTrackSettings;
@@ -896,6 +924,18 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
         autostartButton.updateAutoStart = updateAutoStart;
       }
     }, [getPlayer, updateInterfaceConfig, interfaceConfig?.autostartVideo]);
+
+    // Sync continue-playlist toggle button with the queue's "continue" setting
+    useEffect(() => {
+      const player = getPlayer();
+      if (!player) return;
+
+      const continueToggle = player.continueToggle();
+      if (continueToggle) {
+        continueToggle.setEnabled(continuePlaylist);
+        continueToggle.onToggle = setContinuePlaylist;
+      }
+    }, [getPlayer, continuePlaylist, setContinuePlaylist]);
 
     useEffect(() => {
       const player = getPlayer();

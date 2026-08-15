@@ -19,9 +19,22 @@ declare module "videojs-abloop" {
       pauseAfterLooping: boolean;
     }
 
+    interface OptionsChangeDetails {
+      changed: Partial<Record<keyof Options, boolean>>;
+      oldOpts: Partial<Options>;
+      newOpts: Partial<Options>;
+    }
+
     class Plugin extends videojs.Plugin {
       getOptions(): Options;
       setOptions(o: Options): void;
+      // assignable by callers to be notified whenever the loop options change,
+      // whether via setOptions() or any other API method
+      onOptionsChange?: (
+        details: OptionsChangeDetails,
+        api: Plugin,
+        player: videojs.Player
+      ) => void;
     }
   }
 

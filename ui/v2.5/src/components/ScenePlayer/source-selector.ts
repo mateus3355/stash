@@ -120,24 +120,7 @@ class SourceSelectorPlugin extends videojs.getPlugin("plugin") {
     this.menu = new SourceMenuButton(player);
 
     this.menu.on("sourceselected", (_, source: ISource) => {
-      this.selectedIndex = this.sources.indexOf(source);
-      if (this.selectedIndex === -1) return;
-
-      this.manuallySelected = true;
-
-      const loadSrc = this.sources[this.selectedIndex];
-
-      const currentTime = player.currentTime();
-      const paused = player.paused();
-
-      player.src(loadSrc);
-      player.one("canplay", () => {
-        if (paused) {
-          player.pause();
-        }
-        player.currentTime(currentTime);
-      });
-      player.play();
+      this.selectSource(source);
     });
 
     player.on("ready", () => {
@@ -232,10 +215,53 @@ class SourceSelectorPlugin extends videojs.getPlugin("plugin") {
 
     this.sources = sources;
     this.player.src(sources[0]);
+
+    // lets other UI (e.g. the small-screen overflow menu) know the
+    // available sources changed, since it doesn't hold a live reference
+    this.player.trigger("sourceschanged");
   }
 
   setShouldAutoplay(fn: () => boolean) {
     this.shouldAutoplay = fn;
+  }
+
+  // shared by the menu's own click handling and any other UI (e.g. the
+  // small-screen overflow menu) that wants to switch sources without
+  // duplicating the failover/text-track/resume-position logic below
+  private selectSource(source: ISource) {
+    this.selectedIndex = this.sources.indexOf(source);
+    if (this.selectedIndex === -1) return;
+
+    this.manuallySelected = true;
+    this.menu.setSelectedSource(source);
+
+    const player = this.player;
+    const currentTime = player.currentTime();
+    const paused = player.paused();
+
+    player.src(source);
+    player.one("canplay", () => {
+      if (paused) {
+        player.pause();
+      }
+      player.currentTime(currentTime);
+    });
+    player.play();
+  }
+
+  // Plain data snapshot of the available sources for UI that can't hold a
+  // live reference to the menu's own internal SourceMenuItem components.
+  getSources(): { label: string; selected: boolean; errored: boolean }[] {
+    return this.sources.map((source, i) => ({
+      label: source.label || source.type || `Source ${i + 1}`,
+      selected: i === this.selectedIndex,
+      errored: !!source.errored,
+    }));
+  }
+
+  selectSourceByIndex(index: number) {
+    const source = this.sources[index];
+    if (source) this.selectSource(source);
   }
 
   get textTracks(): HTMLTrackElement[] {

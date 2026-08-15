@@ -1074,6 +1074,8 @@ const SceneLoader: React.FC<RouteComponentProps<ISceneParams>> = ({
           onComplete={onComplete}
           onNext={() => queueNext(true)}
           onPrevious={() => queuePrevious(true)}
+          continuePlaylist={continuePlaylist}
+          setContinuePlaylist={setContinuePlaylist}
         />
       </div>
     </div>
