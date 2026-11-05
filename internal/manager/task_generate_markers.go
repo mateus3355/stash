@@ -72,6 +72,13 @@ func (t *GenerateMarkersTask) generateSpecificMarker(ctx context.Context, marker
 		return
 	}
 
+	sceneHash := scene.GetHash(t.fileNamingAlgorithm)
+	markersFolder := filepath.Join(instance.Paths.Generated.Markers, sceneHash)
+	if err := fsutil.EnsureDir(markersFolder); err != nil {
+		logger.Errorf("could not create the markers folder (%v): %v", markersFolder, err)
+		return
+	}
+
 	if err := t.generateMarker(videoFile, scene, marker); err != nil {
 		logger.Errorf("[generator] error generating marker files for scene (%d) marker (%d) at %s: %v", scene.ID, marker.ID, formatSeconds(float64(marker.Seconds)), err)
 	}
