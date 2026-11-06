@@ -105,28 +105,55 @@ export class SceneQueue {
       }
       ret.push(`qfp=${qfp}`);
     } else if (this.entries && this.entries.length > 0) {
-      // qs= stays a plain "<id>" per entry, exactly as before this had any notion of a start
-      // time - never "<id>:<start>" combined into one value. Several things parse qs= as a
-      // bare id list on their own (not through this class): e.g. a Stash TV submodule vendors
-      // an older copy of this file and reads entry.sceneIDs via Number(v) on each qs= value,
-      // which combining the start into it would turn into NaN. A per-entry start instead goes
-      // in a second, separate, equal-length qt= list (qt=<start>, or qt= with nothing after
-      // the "=" for an entry with no particular start, to keep both lists aligned by
-      // position) - only written at all when at least one entry actually has one, so a plain
-      // id-list queue's URL is completely unchanged from before. Anything that doesn't know
-      // about qt= - including that older Stash TV copy - just never looks at it and keeps
-      // working off qs= alone, degraded (no per-entry start, duplicate ids collapse) but not
-      // broken. qi= (the index among these entries that's current) is similarly additive,
-      // only written when the caller actually knows it (sceneIndex).
+      // qs= is always the *deduplicated* list of scene ids, one each - never a literal
+      // repeat, and never "<id>:<start>" combined into one value. Both matter for things
+      // that parse qs= as a bare id list on their own (not through this class): a Stash TV
+      // submodule vendors an older copy of this file and both (a) reads entry.sceneIDs via
+      // Number(v) on each qs= value - "<id>:<start>" combined would be NaN - and (b) feeds
+      // that straight into Stash's own scene_ids filter, whose backend validation
+      // (internal/api/input.go, validateIDList) outright rejects a literal duplicate id with
+      // an error, which a repeated qs= would be for the same scene twice.
+      //
+      // When every entry is a different scene, qs= can just list them directly, in order -
+      // nothing to disambiguate, so a plain id-list queue's URL (e.g. "Play Selected") is
+      // completely unchanged from before any of this existed. A per-entry start time (if any
+      // entry has one) goes in a second, equal-length qt= list, aligned with qs= by position.
+      //
+      // When the same scene *does* appear more than once, qs= can still only ever list it
+      // once - so the actual ordered sequence (including repeats) goes in qe= instead, one
+      // entry per queue position as "<index into qs=>:<start-or-nothing>". Anything that
+      // doesn't know qe= exists - including that Stash TV code - just never looks at it and
+      // works off the deduplicated qs= list alone: a degraded (no repeats, no per-entry
+      // start) but valid, crash-free/error-free fallback instead of broken data or a
+      // rejected request. qi= (the index among the *actual* entries, including repeats, that
+      // one is current) is likewise additive, only written when the caller knows it
+      // (sceneIndex).
+      const ids = this.entries.map((e) => e.id);
+      const uniqueIds = Array.from(new Set(ids));
+      const hasDuplicates = uniqueIds.length !== ids.length;
       const hasAnyStart = this.entries.some((e) => e.start !== undefined);
-      for (const entry of this.entries) {
-        ret.push(`qs=${entry.id}`);
-      }
-      if (hasAnyStart) {
+
+      if (!hasDuplicates) {
         for (const entry of this.entries) {
-          ret.push(`qt=${entry.start !== undefined ? entry.start : ""}`);
+          ret.push(`qs=${entry.id}`);
+        }
+        if (hasAnyStart) {
+          for (const entry of this.entries) {
+            ret.push(`qt=${entry.start !== undefined ? entry.start : ""}`);
+          }
+        }
+      } else {
+        for (const uniqueId of uniqueIds) {
+          ret.push(`qs=${uniqueId}`);
+        }
+        for (const entry of this.entries) {
+          const uniqueIndex = uniqueIds.indexOf(entry.id);
+          ret.push(
+            `qe=${uniqueIndex}${entry.start !== undefined ? ":" + entry.start : ""}`
+          );
         }
       }
+
       if (sceneIndex !== undefined) {
         ret.push(`qi=${sceneIndex}`);
       }
@@ -151,18 +178,33 @@ export class SceneQueue {
       query.configureFromDecodedParams(decoded);
       ret.query = query;
     } else if (params.has("qs")) {
-      // must be a scene list - qt= (see makeQueryParameters) is a second, equal-length list
-      // of each entry's own start time, aligned with qs= by position; absent entirely for a
-      // plain id-list queue with no start times at all.
-      const ids = params.getAll("qs");
-      const starts = params.has("qt") ? params.getAll("qt") : undefined;
-      ret.entries = ids.map((idStr, i) => {
-        const id = Number(idStr);
-        const startStr = starts?.[i];
-        if (!startStr) return { id };
-        const start = Number(startStr);
-        return { id, start: Number.isNaN(start) ? undefined : start };
-      });
+      // must be a scene list - qs= is always deduplicated (see makeQueryParameters). qe=,
+      // when present, is the *actual* ordered sequence (including repeats), each referencing
+      // qs= by index; otherwise qs= itself already is that sequence (no repeats), with qt= as
+      // an optional parallel list of each entry's own start time, aligned by position.
+      const uniqueIds = params.getAll("qs").map((v) => Number(v));
+      if (params.has("qe")) {
+        ret.entries = params
+          .getAll("qe")
+          .map((entry) => {
+            const sepIndex = entry.indexOf(":");
+            const idxStr = sepIndex === -1 ? entry : entry.slice(0, sepIndex);
+            const id = uniqueIds[Number(idxStr)];
+            if (id === undefined) return undefined;
+            if (sepIndex === -1) return { id };
+            const start = Number(entry.slice(sepIndex + 1));
+            return { id, start: Number.isNaN(start) ? undefined : start };
+          })
+          .filter((e): e is ISceneQueueEntry => e !== undefined);
+      } else {
+        const starts = params.has("qt") ? params.getAll("qt") : undefined;
+        ret.entries = uniqueIds.map((id, i) => {
+          const startStr = starts?.[i];
+          if (!startStr) return { id };
+          const start = Number(startStr);
+          return { id, start: Number.isNaN(start) ? undefined : start };
+        });
+      }
     }
 
     return ret;
