@@ -5,6 +5,10 @@ import { INamedObject } from "src/utils/navigation";
 export type QueuedScene = Pick<Scene, "id" | "title" | "date" | "paths"> & {
   performers?: INamedObject[] | null;
   studio?: INamedObject | null;
+  // This entry's own start time within the queue, if it has one - set when the same scene
+  // appears more than once (e.g. two different markers in it), each at its own point.
+  // Nothing to do with resuming playback; purely which moment this *queue entry* is.
+  queueStart?: number;
 };
 
 export interface IPlaySceneOptions {
@@ -15,9 +19,16 @@ export interface IPlaySceneOptions {
   start?: number;
 }
 
+export interface ISceneQueueEntry {
+  id: number;
+  // This entry's own start time, if it has one - see QueuedScene.queueStart. The same id can
+  // appear more than once among a SceneQueue's entries, each with a different start.
+  start?: number;
+}
+
 export class SceneQueue {
   public query?: ListFilterModel;
-  public sceneIDs?: number[];
+  public entries?: ISceneQueueEntry[];
   private originalQueryPage?: number;
   private originalQueryPageSize?: number;
 
@@ -36,7 +47,25 @@ export class SceneQueue {
 
   public static fromSceneIDList(sceneIDs: string[]) {
     const ret = new SceneQueue();
-    ret.sceneIDs = sceneIDs.map((v) => Number(v));
+    ret.entries = sceneIDs.map((v) => ({ id: Number(v) }));
+    return ret;
+  }
+
+  /**
+   * A queue of (scene, start time) entries - unlike a plain fromSceneIDList queue, the same
+   * scene id can appear more than once, each at its own start time (e.g. two different
+   * markers in the same scene). Position among these entries is always tracked explicitly as
+   * an index (the qi= param, see makeQueryParameters/currentQueueIndex in Scene.tsx) rather
+   * than found by scene id, specifically so that duplicate ids resolve correctly.
+   */
+  public static fromSceneIDTimeList(
+    items: { id: string; start?: number }[]
+  ) {
+    const ret = new SceneQueue();
+    ret.entries = items.map((item) => ({
+      id: Number(item.id),
+      start: item.start,
+    }));
     return ret;
   }
 
@@ -75,9 +104,18 @@ export class SceneQueue {
         qfp = String(newPage);
       }
       ret.push(`qfp=${qfp}`);
-    } else if (this.sceneIDs && this.sceneIDs.length > 0) {
-      for (const id of this.sceneIDs) {
-        ret.push(`qs=${id}`);
+    } else if (this.entries && this.entries.length > 0) {
+      // "<id>" when this entry has no particular start time, or "<id>:<start>" when it does -
+      // qi= (the index among these entries that's current) only matters - and is only
+      // written - when the caller actually knows it (sceneIndex), since plain scene-id-list
+      // queues built before this existed, or without any duplicate ids, work fine without it.
+      for (const entry of this.entries) {
+        ret.push(
+          `qs=${entry.id}${entry.start !== undefined ? ":" + entry.start : ""}`
+        );
+      }
+      if (sceneIndex !== undefined) {
+        ret.push(`qi=${sceneIndex}`);
       }
     }
 
@@ -100,8 +138,16 @@ export class SceneQueue {
       query.configureFromDecodedParams(decoded);
       ret.query = query;
     } else if (params.has("qs")) {
-      // must be scene list
-      ret.sceneIDs = params.getAll("qs").map((v) => Number(v));
+      // must be a scene list - each is "<id>" or "<id>:<start>"
+      ret.entries = params.getAll("qs").map((entry) => {
+        const sepIndex = entry.indexOf(":");
+        if (sepIndex === -1) return { id: Number(entry) };
+        const start = Number(entry.slice(sepIndex + 1));
+        return {
+          id: Number(entry.slice(0, sepIndex)),
+          start: Number.isNaN(start) ? undefined : start,
+        };
+      });
     }
 
     return ret;
@@ -121,103 +167,6 @@ export class SceneQueue {
       params.push("t=" + options.start);
     }
     return `/scenes/${sceneID}${params.length ? "?" + params.join("&") : ""}`;
-  }
-}
-
-export interface ITimedQueueItem {
-  sceneID: string;
-  start?: number;
-}
-
-export interface ITimedQueueOptions {
-  autoPlay?: boolean;
-  continue?: boolean;
-}
-
-/**
- * A queue of (scene, start time) pairs, played one after another - unlike SceneQueue, the
- * same scene id can appear more than once, each at a different start time (e.g. two
- * different markers in the same scene). SceneQueue can't express that: it tracks position by
- * finding a scene's id in its list (currentQueueIndex in Scene.tsx), which is ambiguous the
- * moment that id appears twice. This instead carries its current position explicitly as an
- * index, never inferred by id, specifically so duplicate scene ids work correctly.
- *
- * Deliberately a separate, additive class rather than a change to SceneQueue itself - nothing
- * about the existing by-filter/by-id queue (or its UI, QueueViewer) changes; this is a second,
- * independent kind of queue Scene.tsx also understands, encoded in its own ?tq=/?tqi= params.
- */
-export class TimedSceneQueue {
-  public items: ITimedQueueItem[];
-  public currentIndex: number;
-
-  constructor(items: ITimedQueueItem[], currentIndex: number) {
-    this.items = items;
-    this.currentIndex = currentIndex;
-  }
-
-  // tq is repeated, one per item, each "<sceneID>" or "<sceneID>:<start>" - mirrors
-  // SceneQueue's own repeated qs= convention. tqi is the index of the item being viewed now.
-  public static fromQueryParameters(
-    params: URLSearchParams
-  ): TimedSceneQueue | undefined {
-    if (!params.has("tq")) return undefined;
-
-    const items = params
-      .getAll("tq")
-      .map((entry) => {
-        const sepIndex = entry.indexOf(":");
-        if (sepIndex === -1) return { sceneID: entry };
-        const sceneID = entry.slice(0, sepIndex);
-        const start = Number(entry.slice(sepIndex + 1));
-        return { sceneID, start: Number.isNaN(start) ? undefined : start };
-      })
-      .filter((item) => item.sceneID);
-
-    if (items.length === 0) return undefined;
-
-    const parsedIndex = Number(params.get("tqi") ?? "0");
-    const currentIndex = Number.isNaN(parsedIndex) ? 0 : parsedIndex;
-
-    return new TimedSceneQueue(items, currentIndex);
-  }
-
-  public current() {
-    return this.items[this.currentIndex];
-  }
-
-  public hasNext() {
-    return this.currentIndex < this.items.length - 1;
-  }
-
-  public hasPrevious() {
-    return this.currentIndex > 0;
-  }
-
-  private makeQueryParameters(index: number) {
-    const ret = this.items.map(
-      (item) =>
-        `tq=${item.sceneID}${item.start !== undefined ? ":" + item.start : ""}`
-    );
-    ret.push(`tqi=${index}`);
-    return ret.join("&");
-  }
-
-  /** The link for a given index in this queue - replaces whichever one is current. */
-  public makeLink(index: number, options: ITimedQueueOptions = {}) {
-    const item = this.items[index];
-    if (!item) return "";
-
-    const params = [this.makeQueryParameters(index)];
-    if (item.start !== undefined) {
-      params.push(`t=${item.start}`);
-    }
-    if (options.autoPlay) {
-      params.push("autoplay=true");
-    }
-    if (options.continue !== undefined) {
-      params.push("continue=" + options.continue);
-    }
-    return `/scenes/${item.sceneID}?${params.join("&")}`;
   }
 }
 

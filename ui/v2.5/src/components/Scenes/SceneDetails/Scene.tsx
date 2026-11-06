@@ -28,7 +28,7 @@ import { LoadingIndicator } from "src/components/Shared/LoadingIndicator";
 import { Icon } from "src/components/Shared/Icon";
 import { Counter } from "src/components/Shared/Counter";
 import { useToast } from "src/hooks/Toast";
-import SceneQueue, { QueuedScene, TimedSceneQueue } from "src/models/sceneQueue";
+import SceneQueue, { QueuedScene } from "src/models/sceneQueue";
 import { ListFilterModel } from "src/models/list-filter/filter";
 import Mousetrap from "mousetrap";
 import { OrganizedButton } from "./OrganizedButton";
@@ -143,10 +143,11 @@ interface IProps {
   scene: GQL.SceneDataFragment;
   setTimestamp: (num: number, autoPlay?: boolean) => void;
   queueScenes: QueuedScene[];
+  currentQueueIndex: number;
   onQueueNext: () => void;
   onQueuePrevious: () => void;
   onQueueRandom: () => void;
-  onQueueSceneClicked: (sceneID: string) => void;
+  onQueueSceneClicked: (sceneID: string, index: number) => void;
   onDelete: () => void;
   continuePlaylist: boolean;
   queueHasMoreScenes: boolean;
@@ -173,6 +174,7 @@ const ScenePage: React.FC<IProps> = PatchComponent("ScenePage", (props) => {
     scene,
     setTimestamp,
     queueScenes,
+    currentQueueIndex,
     onQueueNext,
     onQueuePrevious,
     onQueueRandom,
@@ -615,7 +617,7 @@ const ScenePage: React.FC<IProps> = PatchComponent("ScenePage", (props) => {
           <Tab.Pane eventKey="scene-queue-panel">
             <QueueViewer
               scenes={queueScenes}
-              currentID={scene.id}
+              currentIndex={currentQueueIndex}
               continue={continuePlaylist}
               setContinue={setContinuePlaylist}
               onSceneClicked={onQueueSceneClicked}
@@ -841,18 +843,22 @@ const SceneLoader: React.FC<RouteComponentProps<ISceneParams>> = ({
   const autoPlayOnSelected =
     configuration?.interface.autostartVideoOnPlaySelected ?? false;
 
-  const currentQueueIndex = useMemo(
-    () => queueScenes.findIndex((s) => s.id === id),
-    [queueScenes, id]
-  );
-
-  // A second, independent kind of queue (see TimedSceneQueue) that can hold the same scene
-  // more than once, each at its own start time - SceneQueue/queueScenes/currentQueueIndex
-  // above can't express that (position is found by scene id, ambiguous with duplicates).
-  const timedQueue = useMemo(
-    () => TimedSceneQueue.fromQueryParameters(queryParams),
-    [queryParams]
-  );
+  // The same scene can appear more than once among sceneQueue.entries (two different markers
+  // in it, say) - findIndex-by-id can't tell those apart, so the qi= param (the index the
+  // link was actually built for) is trusted first when it's present and still checks out
+  // against what's actually at that position. Falls back to finding it by id for anything
+  // that doesn't carry qi= (plain links, bookmarks, filter-based queues, queues with no
+  // duplicate scenes - none of which need it).
+  const currentQueueIndex = useMemo(() => {
+    const qiParam = queryParams.get("qi");
+    if (qiParam !== null) {
+      const qi = Number(qiParam);
+      if (!Number.isNaN(qi) && queueScenes[qi]?.id === id) {
+        return qi;
+      }
+    }
+    return queueScenes.findIndex((s) => s.id === id);
+  }, [queueScenes, id, queryParams]);
 
   function getSetTimestamp(fn: (value: number, autoPlay?: boolean) => void) {
     _setTimestamp.current = fn;
@@ -882,18 +888,32 @@ const SceneLoader: React.FC<RouteComponentProps<ISceneParams>> = ({
       setQueueStart((filter.currentPage - 1) * filter.itemsPerPage + 1);
     }
 
-    async function getQueueScenes(sceneIDs: number[]) {
-      const query = await queryFindScenesByID(sceneIDs);
-      const { scenes, count } = query.data.findScenes;
-      setQueueScenes(scenes);
-      setQueueTotal(count);
+    async function getQueueScenes(entries: NonNullable<typeof sceneQueue.entries>) {
+      // Fetched deduplicated (a scene appearing twice in entries only needs fetching once),
+      // then mapped back out to one QueuedScene per *entry* (preserving duplicates and
+      // order), each carrying its own queueStart - queueScenes has to line up 1:1 with
+      // entries by index for currentQueueIndex/qi= and queueNext/queuePrevious to work.
+      const ids = Array.from(new Set(entries.map((e) => e.id)));
+      const query = await queryFindScenesByID(ids);
+      const { scenes } = query.data.findScenes;
+      const byId = new Map(scenes.map((s) => [Number(s.id), s]));
+      const resolved: QueuedScene[] = [];
+      for (const entry of entries) {
+        const scene = byId.get(entry.id);
+        // Skips an entry whose scene no longer exists (deleted since the queue was built)
+        // rather than leaving a gap - matches how the filter-based queue above already
+        // doesn't specially handle a scene disappearing mid-queue either.
+        if (scene) resolved.push({ ...scene, queueStart: entry.start });
+      }
+      setQueueScenes(resolved);
+      setQueueTotal(entries.length);
       setQueueStart(1);
     }
 
     if (sceneQueue.query) {
       getQueueFilterScenes(sceneQueue.query);
-    } else if (sceneQueue.sceneIDs) {
-      getQueueScenes(sceneQueue.sceneIDs);
+    } else if (sceneQueue.entries) {
+      getQueueScenes(sceneQueue.entries);
     }
   }, [sceneQueue]);
 
@@ -938,46 +958,56 @@ const SceneLoader: React.FC<RouteComponentProps<ISceneParams>> = ({
     return scenes;
   }
 
-  function loadScene(sceneID: string, autoPlay?: boolean, newPage?: number) {
+  function loadScene(
+    sceneID: string,
+    autoPlay?: boolean,
+    newPage?: number,
+    sceneIndex?: number
+  ) {
+    // An entries-based queue carries each entry's own start time - look it up from the
+    // index being navigated to so the link seeks there, same as the scrubber's own
+    // sceneQueue.makeLink(..., { start }) call already does explicitly.
+    const start =
+      sceneIndex !== undefined
+        ? sceneQueue.entries?.[sceneIndex]?.start
+        : undefined;
     const sceneLink = sceneQueue.makeLink(sceneID, {
       newPage,
       autoPlay,
       continue: continuePlaylist,
+      sceneIndex,
+      start,
     });
     history.replace(sceneLink);
   }
 
-  // Advances a TimedSceneQueue by one position in either direction - same-scene moves just
-  // seek the already-mounted player (setTimestamp), matching how clicking a marker in the
-  // panel works; a different scene is a real navigation, same as the regular queue.
-  function timedQueueAdvance(delta: 1 | -1, autoPlay: boolean) {
-    if (!timedQueue) return;
+  // Moves to a specific index in queueScenes, in either direction. Same scene id as what's
+  // already on screen (two entries for the same scene, at different points) seeks the
+  // already-mounted player instead of reloading it from scratch - exactly how clicking a
+  // marker in the panel already works (setTimestamp), just reached from the queue instead.
+  function loadQueueIndex(index: number, autoPlay: boolean) {
+    const scene = queueScenes[index];
+    if (!scene) return;
 
-    const nextIndex = timedQueue.currentIndex + delta;
-    const nextItem = timedQueue.items[nextIndex];
-    if (!nextItem) return;
-
-    if (nextItem.sceneID === id) {
+    if (scene.id === id) {
       history.replace(
-        timedQueue.makeLink(nextIndex, { continue: continuePlaylist })
+        sceneQueue.makeLink(scene.id, {
+          sceneIndex: index,
+          continue: continuePlaylist,
+          start: scene.queueStart,
+        })
       );
-      setTimestamp(nextItem.start ?? 0, autoPlay);
+      setTimestamp(scene.queueStart ?? 0, autoPlay);
     } else {
-      history.replace(
-        timedQueue.makeLink(nextIndex, { autoPlay, continue: continuePlaylist })
-      );
+      loadScene(scene.id, autoPlay, undefined, index);
     }
   }
 
   async function queueNext(autoPlay: boolean) {
-    if (timedQueue) {
-      timedQueueAdvance(1, autoPlay);
-      return;
-    }
     if (currentQueueIndex === -1) return;
 
     if (currentQueueIndex < queueScenes.length - 1) {
-      loadScene(queueScenes[currentQueueIndex + 1].id, autoPlay);
+      loadQueueIndex(currentQueueIndex + 1, autoPlay);
     } else {
       // if we're at the end of the queue, load more scenes
       if (currentQueueIndex === queueScenes.length - 1 && queueHasMoreScenes) {
@@ -992,14 +1022,10 @@ const SceneLoader: React.FC<RouteComponentProps<ISceneParams>> = ({
   }
 
   async function queuePrevious(autoPlay: boolean) {
-    if (timedQueue) {
-      timedQueueAdvance(-1, autoPlay);
-      return;
-    }
     if (currentQueueIndex === -1) return;
 
     if (currentQueueIndex > 0) {
-      loadScene(queueScenes[currentQueueIndex - 1].id, autoPlay);
+      loadQueueIndex(currentQueueIndex - 1, autoPlay);
     } else {
       // if we're at the beginning of the queue, load the previous page
       if (queueStart > 1) {
@@ -1034,7 +1060,7 @@ const SceneLoader: React.FC<RouteComponentProps<ISceneParams>> = ({
       }
     } else if (queueTotal !== 0) {
       const index = Math.floor(Math.random() * queueTotal);
-      loadScene(queueScenes[index].id, autoPlay);
+      loadScene(queueScenes[index].id, autoPlay, undefined, index);
     }
   }
 
@@ -1051,7 +1077,12 @@ const SceneLoader: React.FC<RouteComponentProps<ISceneParams>> = ({
       currentQueueIndex >= 0 &&
       currentQueueIndex < queueScenes.length - 1
     ) {
-      loadScene(queueScenes[currentQueueIndex + 1].id);
+      loadScene(
+        queueScenes[currentQueueIndex + 1].id,
+        undefined,
+        undefined,
+        currentQueueIndex + 1
+      );
     } else {
       goBackOrReplace(history, "/scenes");
     }
@@ -1069,8 +1100,8 @@ const SceneLoader: React.FC<RouteComponentProps<ISceneParams>> = ({
     return Math.floor((index + queueStart - 1) / perPage) + 1;
   }
 
-  function onQueueSceneClicked(sceneID: string) {
-    loadScene(sceneID, autoPlayOnSelected, getScenePage(sceneID));
+  function onQueueSceneClicked(sceneID: string, index: number) {
+    loadScene(sceneID, autoPlayOnSelected, getScenePage(sceneID), index);
   }
 
   if (!scene) {
@@ -1085,6 +1116,7 @@ const SceneLoader: React.FC<RouteComponentProps<ISceneParams>> = ({
         scene={scene}
         setTimestamp={setTimestamp}
         queueScenes={queueScenes}
+        currentQueueIndex={currentQueueIndex}
         queueStart={queueStart}
         onDelete={onDelete}
         onQueueNext={() => queueNext(autoPlayOnSelected)}

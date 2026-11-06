@@ -13,15 +13,19 @@ import {
 } from "@fortawesome/free-solid-svg-icons";
 import { objectTitle } from "src/core/files";
 import { QueuedScene } from "src/models/sceneQueue";
+import TextUtils from "src/utils/text";
 
 export interface IPlaylistViewer {
   scenes: QueuedScene[];
-  currentID?: string;
+  // The entry among `scenes` that's current - passed in explicitly rather than found by
+  // scene id, since the same scene can appear more than once (see QueuedScene.queueStart),
+  // which an id lookup can't tell apart.
+  currentIndex: number;
   start?: number;
   continue?: boolean;
   hasMoreScenes: boolean;
   setContinue: (v: boolean) => void;
-  onSceneClicked: (id: string) => void;
+  onSceneClicked: (id: string, index: number) => void;
   onNext: () => void;
   onPrevious: () => void;
   onRandom: () => void;
@@ -31,7 +35,7 @@ export interface IPlaylistViewer {
 
 export const QueueViewer: React.FC<IPlaylistViewer> = ({
   scenes,
-  currentID,
+  currentIndex,
   start = 0,
   continue: continuePlaylist = false,
   hasMoreScenes,
@@ -47,8 +51,6 @@ export const QueueViewer: React.FC<IPlaylistViewer> = ({
   const [lessLoading, setLessLoading] = useState(false);
   const [moreLoading, setMoreLoading] = useState(false);
 
-  const currentIndex = scenes.findIndex((s) => s.id === currentID);
-
   // HACK - this isn't a great way to handle loading state. Requires a larger refactor.
   // TODO - refactor this
   // biome-ignore lint/correctness/useExhaustiveDependencies: explicitly want to set loading to false when scenes change
@@ -57,15 +59,12 @@ export const QueueViewer: React.FC<IPlaylistViewer> = ({
     setMoreLoading(false);
   }, [scenes]);
 
-  function isCurrentScene(scene: QueuedScene) {
-    return scene.id === currentID;
-  }
-
   function handleSceneClick(
     event: React.MouseEvent<HTMLAnchorElement, MouseEvent>,
-    id: string
+    id: string,
+    index: number
   ) {
-    onSceneClicked(id);
+    onSceneClicked(id, index);
     event.preventDefault();
   }
 
@@ -79,16 +78,17 @@ export const QueueViewer: React.FC<IPlaylistViewer> = ({
     onMoreScenes();
   }
 
-  function renderPlaylistEntry(scene: QueuedScene) {
+  function renderPlaylistEntry(scene: QueuedScene, index: number) {
+    const href =
+      scene.queueStart !== undefined
+        ? `/scenes/${scene.id}?t=${scene.queueStart}`
+        : `/scenes/${scene.id}`;
+
     return (
-      <li
-        className={cx("my-2", { current: isCurrentScene(scene) })}
-        key={scene.id}
-      >
-        <Link
-          to={`/scenes/${scene.id}`}
-          onClick={(e) => handleSceneClick(e, scene.id)}
-        >
+      // Keyed by index, not scene.id - the same scene can appear more than once (each a
+      // separate entry, at its own queueStart), so id alone isn't a unique key here.
+      <li className={cx("my-2", { current: index === currentIndex })} key={index}>
+        <Link to={href} onClick={(e) => handleSceneClick(e, scene.id, index)}>
           <div className="ml-1 d-flex align-items-center">
             <div className="thumbnail-container">
               <img
@@ -107,7 +107,12 @@ export const QueueViewer: React.FC<IPlaylistViewer> = ({
                   })
                   .join(", ")}
               </span>
-              <span className="queue-scene-date">{scene?.date}</span>
+              <span className="queue-scene-date">
+                {scene?.date}
+                {scene.queueStart !== undefined
+                  ? ` @ ${TextUtils.secondsToTimestamp(scene.queueStart)}`
+                  : ""}
+              </span>
             </div>
           </div>
         </Link>
@@ -172,7 +177,9 @@ export const QueueViewer: React.FC<IPlaylistViewer> = ({
             </Button>
           </div>
         ) : undefined}
-        <ol start={start}>{scenes.map(renderPlaylistEntry)}</ol>
+        <ol start={start}>
+          {scenes.map((scene, index) => renderPlaylistEntry(scene, index))}
+        </ol>
         {hasMoreScenes ? (
           <div className="d-flex justify-content-center">
             <Button onClick={() => moreClicked()} disabled={moreLoading}>
