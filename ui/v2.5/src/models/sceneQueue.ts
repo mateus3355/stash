@@ -186,23 +186,23 @@ export class SceneQueue {
       if (params.has("qe")) {
         ret.entries = params
           .getAll("qe")
-          .map((entry) => {
+          .map((entry): ISceneQueueEntry | undefined => {
             const sepIndex = entry.indexOf(":");
             const idxStr = sepIndex === -1 ? entry : entry.slice(0, sepIndex);
             const id = uniqueIds[Number(idxStr)];
             if (id === undefined) return undefined;
             if (sepIndex === -1) return { id };
             const start = Number(entry.slice(sepIndex + 1));
-            return { id, start: Number.isNaN(start) ? undefined : start };
+            return Number.isNaN(start) ? { id } : { id, start };
           })
           .filter((e): e is ISceneQueueEntry => e !== undefined);
       } else {
         const starts = params.has("qt") ? params.getAll("qt") : undefined;
-        ret.entries = uniqueIds.map((id, i) => {
+        ret.entries = uniqueIds.map((id, i): ISceneQueueEntry => {
           const startStr = starts?.[i];
           if (!startStr) return { id };
           const start = Number(startStr);
-          return { id, start: Number.isNaN(start) ? undefined : start };
+          return Number.isNaN(start) ? { id } : { id, start };
         });
       }
     }
