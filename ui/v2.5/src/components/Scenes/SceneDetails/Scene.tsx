@@ -28,7 +28,7 @@ import { LoadingIndicator } from "src/components/Shared/LoadingIndicator";
 import { Icon } from "src/components/Shared/Icon";
 import { Counter } from "src/components/Shared/Counter";
 import { useToast } from "src/hooks/Toast";
-import SceneQueue, { QueuedScene } from "src/models/sceneQueue";
+import SceneQueue, { QueuedScene, TimedSceneQueue } from "src/models/sceneQueue";
 import { ListFilterModel } from "src/models/list-filter/filter";
 import Mousetrap from "mousetrap";
 import { OrganizedButton } from "./OrganizedButton";
@@ -141,7 +141,7 @@ const VideoFrameRateResolution: React.FC<{
 
 interface IProps {
   scene: GQL.SceneDataFragment;
-  setTimestamp: (num: number) => void;
+  setTimestamp: (num: number, autoPlay?: boolean) => void;
   queueScenes: QueuedScene[];
   onQueueNext: () => void;
   onQueuePrevious: () => void;
@@ -824,7 +824,7 @@ const SceneLoader: React.FC<RouteComponentProps<ISceneParams>> = ({
     !(configuration?.interface.showScrubber ?? true)
   );
 
-  const _setTimestamp = useRef<(value: number) => void>();
+  const _setTimestamp = useRef<(value: number, autoPlay?: boolean) => void>();
   const initialTimestamp = useMemo(() => {
     const t = queryParams.get("t");
     if (!t) return 0;
@@ -846,13 +846,21 @@ const SceneLoader: React.FC<RouteComponentProps<ISceneParams>> = ({
     [queueScenes, id]
   );
 
-  function getSetTimestamp(fn: (value: number) => void) {
+  // A second, independent kind of queue (see TimedSceneQueue) that can hold the same scene
+  // more than once, each at its own start time - SceneQueue/queueScenes/currentQueueIndex
+  // above can't express that (position is found by scene id, ambiguous with duplicates).
+  const timedQueue = useMemo(
+    () => TimedSceneQueue.fromQueryParameters(queryParams),
+    [queryParams]
+  );
+
+  function getSetTimestamp(fn: (value: number, autoPlay?: boolean) => void) {
     _setTimestamp.current = fn;
   }
 
-  function setTimestamp(value: number) {
+  function setTimestamp(value: number, autoPlay?: boolean) {
     if (_setTimestamp.current) {
-      _setTimestamp.current(value);
+      _setTimestamp.current(value, autoPlay);
     }
   }
 
@@ -939,7 +947,33 @@ const SceneLoader: React.FC<RouteComponentProps<ISceneParams>> = ({
     history.replace(sceneLink);
   }
 
+  // Advances a TimedSceneQueue by one position in either direction - same-scene moves just
+  // seek the already-mounted player (setTimestamp), matching how clicking a marker in the
+  // panel works; a different scene is a real navigation, same as the regular queue.
+  function timedQueueAdvance(delta: 1 | -1, autoPlay: boolean) {
+    if (!timedQueue) return;
+
+    const nextIndex = timedQueue.currentIndex + delta;
+    const nextItem = timedQueue.items[nextIndex];
+    if (!nextItem) return;
+
+    if (nextItem.sceneID === id) {
+      history.replace(
+        timedQueue.makeLink(nextIndex, { continue: continuePlaylist })
+      );
+      setTimestamp(nextItem.start ?? 0, autoPlay);
+    } else {
+      history.replace(
+        timedQueue.makeLink(nextIndex, { autoPlay, continue: continuePlaylist })
+      );
+    }
+  }
+
   async function queueNext(autoPlay: boolean) {
+    if (timedQueue) {
+      timedQueueAdvance(1, autoPlay);
+      return;
+    }
     if (currentQueueIndex === -1) return;
 
     if (currentQueueIndex < queueScenes.length - 1) {
@@ -958,6 +992,10 @@ const SceneLoader: React.FC<RouteComponentProps<ISceneParams>> = ({
   }
 
   async function queuePrevious(autoPlay: boolean) {
+    if (timedQueue) {
+      timedQueueAdvance(-1, autoPlay);
+      return;
+    }
     if (currentQueueIndex === -1) return;
 
     if (currentQueueIndex > 0) {

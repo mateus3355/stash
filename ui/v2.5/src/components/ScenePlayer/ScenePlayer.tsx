@@ -224,7 +224,9 @@ interface IScenePlayerProps {
   autoplay?: boolean;
   permitLoop?: boolean;
   initialTimestamp: number;
-  sendSetTimestamp: (setTimestamp: (value: number) => void) => void;
+  sendSetTimestamp: (
+    setTimestamp: (value: number, autoPlay?: boolean) => void
+  ) => void;
   onComplete: () => void;
   onNext: () => void;
   onPrevious: () => void;
@@ -321,10 +323,15 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
     }, [hideScrubberOverride, fullscreen]);
 
     useEffect(() => {
-      sendSetTimestamp((value: number) => {
+      sendSetTimestamp((value: number, autoPlay?: boolean) => {
         const player = getPlayer();
         if (player && value >= 0) {
-          if (player.hasStarted() && player.paused()) {
+          // autoPlay forces playback regardless of current state - used when continuing a
+          // queue (the video just ended, which leaves the player "paused", but it should
+          // keep playing into the next item, not sit there paused on it). Without it, this
+          // preserves whatever the player was already doing (e.g. clicking a marker while
+          // paused just moves the position, it doesn't start playing).
+          if (!autoPlay && player.hasStarted() && player.paused()) {
             player.currentTime(value);
           } else {
             player.play()?.then(() => {
