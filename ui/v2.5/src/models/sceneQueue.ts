@@ -105,14 +105,27 @@ export class SceneQueue {
       }
       ret.push(`qfp=${qfp}`);
     } else if (this.entries && this.entries.length > 0) {
-      // "<id>" when this entry has no particular start time, or "<id>:<start>" when it does -
-      // qi= (the index among these entries that's current) only matters - and is only
-      // written - when the caller actually knows it (sceneIndex), since plain scene-id-list
-      // queues built before this existed, or without any duplicate ids, work fine without it.
+      // qs= stays a plain "<id>" per entry, exactly as before this had any notion of a start
+      // time - never "<id>:<start>" combined into one value. Several things parse qs= as a
+      // bare id list on their own (not through this class): e.g. a Stash TV submodule vendors
+      // an older copy of this file and reads entry.sceneIDs via Number(v) on each qs= value,
+      // which combining the start into it would turn into NaN. A per-entry start instead goes
+      // in a second, separate, equal-length qt= list (qt=<start>, or qt= with nothing after
+      // the "=" for an entry with no particular start, to keep both lists aligned by
+      // position) - only written at all when at least one entry actually has one, so a plain
+      // id-list queue's URL is completely unchanged from before. Anything that doesn't know
+      // about qt= - including that older Stash TV copy - just never looks at it and keeps
+      // working off qs= alone, degraded (no per-entry start, duplicate ids collapse) but not
+      // broken. qi= (the index among these entries that's current) is similarly additive,
+      // only written when the caller actually knows it (sceneIndex).
+      const hasAnyStart = this.entries.some((e) => e.start !== undefined);
       for (const entry of this.entries) {
-        ret.push(
-          `qs=${entry.id}${entry.start !== undefined ? ":" + entry.start : ""}`
-        );
+        ret.push(`qs=${entry.id}`);
+      }
+      if (hasAnyStart) {
+        for (const entry of this.entries) {
+          ret.push(`qt=${entry.start !== undefined ? entry.start : ""}`);
+        }
       }
       if (sceneIndex !== undefined) {
         ret.push(`qi=${sceneIndex}`);
@@ -138,15 +151,17 @@ export class SceneQueue {
       query.configureFromDecodedParams(decoded);
       ret.query = query;
     } else if (params.has("qs")) {
-      // must be a scene list - each is "<id>" or "<id>:<start>"
-      ret.entries = params.getAll("qs").map((entry) => {
-        const sepIndex = entry.indexOf(":");
-        if (sepIndex === -1) return { id: Number(entry) };
-        const start = Number(entry.slice(sepIndex + 1));
-        return {
-          id: Number(entry.slice(0, sepIndex)),
-          start: Number.isNaN(start) ? undefined : start,
-        };
+      // must be a scene list - qt= (see makeQueryParameters) is a second, equal-length list
+      // of each entry's own start time, aligned with qs= by position; absent entirely for a
+      // plain id-list queue with no start times at all.
+      const ids = params.getAll("qs");
+      const starts = params.has("qt") ? params.getAll("qt") : undefined;
+      ret.entries = ids.map((idStr, i) => {
+        const id = Number(idStr);
+        const startStr = starts?.[i];
+        if (!startStr) return { id };
+        const start = Number(startStr);
+        return { id, start: Number.isNaN(start) ? undefined : start };
       });
     }
 
