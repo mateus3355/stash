@@ -84,12 +84,57 @@ type sceneMarkerOptions struct {
 
 func (g Generator) markerPreviewVideo(input string, options sceneMarkerOptions) generateFn {
 	return func(lockCtx *fsutil.LockContext, tmpFn string) error {
-		var videoFilter ffmpeg.VideoFilter
-		videoFilter = videoFilter.ScaleWidth(markerPreviewWidth)
+		codec := g.getPreviewVideoCodec()
 
-		var videoArgs ffmpeg.Args
+		// keep the GPU initialised between marker jobs
+		release := g.Encoder.HoldHWDevice(codec)
+		defer release()
+
+		// Try the full GPU pipeline first, falling back to CPU decoding if the GPU
+		// cannot handle the source. See previewVideoChunkHW.
+		if isNVENC(codec) {
+			err := g.generate(lockCtx, g.markerPreviewVideoArgs(input, tmpFn, codec, options, true))
+			if err == nil || lockCtx.Err() != nil {
+				return err
+			}
+			logger.Warnf("[generator] full GPU marker preview failed for %s, falling back to CPU decoding: %v", input, err)
+		}
+
+		return g.generate(lockCtx, g.markerPreviewVideoArgs(input, tmpFn, codec, options, false))
+	}
+}
+
+func (g Generator) markerPreviewVideoArgs(input string, output string, codec ffmpeg.VideoCodec, options sceneMarkerOptions, fullHW bool) ffmpeg.Args {
+	useHardware := codec != ffmpeg.VideoCodecLibX264
+	fullHW = fullHW && isNVENC(codec)
+
+	var videoFilter ffmpeg.VideoFilter
+	videoFilter = videoFilter.ScaleWidth(markerPreviewWidth)
+
+	var videoArgs ffmpeg.Args
+
+	switch {
+	case fullHW:
+		// Full GPU: frames are decoded, scaled and encoded without leaving the GPU
+		videoArgs = videoArgs.VideoFilter(fullHWScaleFilter(markerPreviewWidth))
+		videoArgs = append(videoArgs,
+			"-rc", "vbr",
+			"-cq", "21",
+			"-movflags", "+faststart",
+		)
+	case useHardware:
+		// Hardware encoding only: decode and scale on CPU, then upload to the GPU
+		if hwFilter := g.Encoder.HWFilterInit(codec, false); hwFilter != "" {
+			videoFilter = ffmpeg.VideoFilter(string(videoFilter) + "," + string(hwFilter))
+		}
 		videoArgs = videoArgs.VideoFilter(videoFilter)
-
+		videoArgs = append(videoArgs,
+			"-rc", "vbr",
+			"-cq", "21",
+			"-movflags", "+faststart",
+		)
+	default:
+		videoArgs = videoArgs.VideoFilter(videoFilter)
 		videoArgs = append(videoArgs,
 			"-pix_fmt", "yuv420p",
 			"-profile:v", "high",
@@ -101,27 +146,35 @@ func (g Generator) markerPreviewVideo(input string, options sceneMarkerOptions) 
 			"-sws_flags", "lanczos",
 			"-strict", "-2",
 		)
-
-		trimOptions := transcoder.TranscodeOptions{
-			Duration:   options.Duration,
-			StartTime:  options.Seconds,
-			OutputPath: tmpFn,
-			VideoCodec: ffmpeg.VideoCodecLibX264,
-			VideoArgs:  videoArgs,
-		}
-
-		if options.Audio {
-			var audioArgs ffmpeg.Args
-			audioArgs = audioArgs.AudioBitrate(markerPreviewAudioBitrate)
-
-			trimOptions.AudioCodec = ffmpeg.AudioCodecAAC
-			trimOptions.AudioArgs = audioArgs
-		}
-
-		args := transcoder.Transcode(input, trimOptions)
-
-		return g.generate(lockCtx, args)
 	}
+
+	// Hardware device initialisation goes before the user's input args
+	extraInputArgs := g.FFMpegConfig.GetTranscodeInputArgs()
+	if useHardware {
+		var hwArgs ffmpeg.Args
+		hwArgs = g.Encoder.HWDeviceInit(hwArgs, codec, fullHW)
+		extraInputArgs = append(hwArgs, extraInputArgs...)
+	}
+
+	trimOptions := transcoder.TranscodeOptions{
+		Duration:        options.Duration,
+		StartTime:       options.Seconds,
+		OutputPath:      output,
+		VideoCodec:      codec,
+		VideoArgs:       videoArgs,
+		ExtraInputArgs:  extraInputArgs,
+		ExtraOutputArgs: g.FFMpegConfig.GetTranscodeOutputArgs(),
+	}
+
+	if options.Audio {
+		var audioArgs ffmpeg.Args
+		audioArgs = audioArgs.AudioBitrate(markerPreviewAudioBitrate)
+
+		trimOptions.AudioCodec = ffmpeg.AudioCodecAAC
+		trimOptions.AudioArgs = audioArgs
+	}
+
+	return transcoder.Transcode(input, trimOptions)
 }
 
 func (g Generator) SceneMarkerWebp(ctx context.Context, input string, hash string, seconds float64) error {

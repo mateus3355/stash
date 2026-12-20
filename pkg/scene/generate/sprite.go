@@ -35,7 +35,11 @@ func (g Generator) SpriteScreenshot(ctx context.Context, input string, seconds f
 	}
 
 	args := transcoder.ScreenshotTime(input, seconds, ssOptions)
-	img, err := g.generateImage(lockCtx, args)
+	img, err := g.generateImage(lockCtx, keyframeSeekArgs(args))
+	if err != nil && lockCtx.Err() == nil {
+		logger.Debugf("[generator] keyframe sprite screenshot failed for %s at %.3fs, retrying with exact seek: %v", input, seconds, err)
+		img, err = g.generateImage(lockCtx, args)
+	}
 	if err != nil {
 		logger.Warnf("[generator] fast sprite screenshot seek failed for %s at %.3fs, retrying with accurate seek: %v", input, seconds, err)
 
@@ -45,6 +49,24 @@ func (g Generator) SpriteScreenshot(ctx context.Context, input string, seconds f
 	}
 
 	return img, nil
+}
+
+// keyframeSeekArgs makes a screenshot take the nearest keyframe at or before the
+// requested time and decode only that frame. By default ffmpeg decodes forward from
+// the previous keyframe to the exact timestamp, which on 4K sources with a 2-4s
+// keyframe interval costs up to a few seconds of CPU per frame. Sprite thumbnails
+// only need to be roughly in place, so this trades up to one keyframe interval of
+// accuracy for a 3-9x faster sprite. Never use it for phash, which must stay exact.
+func keyframeSeekArgs(args ffmpeg.Args) ffmpeg.Args {
+	for i, a := range args {
+		if a == "-ss" {
+			ret := make(ffmpeg.Args, 0, len(args)+3)
+			ret = append(ret, args[:i]...)
+			ret = append(ret, "-skip_frame", "nokey", "-noaccurate_seek")
+			return append(ret, args[i:]...)
+		}
+	}
+	return args
 }
 
 func (g Generator) SpriteScreenshotSlow(ctx context.Context, input string, frame int, width int) (image.Image, error) {

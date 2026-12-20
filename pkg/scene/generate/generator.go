@@ -45,9 +45,12 @@ type ScenePaths interface {
 	GetTranscodePath(checksum string) string
 }
 
+// FFMpegConfig provides configuration for ffmpeg operations
 type FFMpegConfig interface {
 	GetTranscodeInputArgs() []string
 	GetTranscodeOutputArgs() []string
+	// GetTranscodeHardwareAcceleration returns true if hardware acceleration is enabled
+	GetTranscodeHardwareAcceleration() bool
 }
 
 type Generator struct {

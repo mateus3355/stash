@@ -492,3 +492,23 @@ func (f *FFMpeg) hwCodecWEBMCompatible() *VideoCodec {
 	}
 	return nil
 }
+
+// HWCodecMP4Compatible, HWDeviceInit, and HWFilterInit are exported wrappers
+// around the identically-named unexported methods above, for use by
+// pkg/scene/generate's GPU preview/marker video pipeline (a different
+// package, so it needs exported access). Kept as thin wrappers rather than
+// renaming the originals so pkg/ffmpeg's own callers (stream_transcode.go,
+// stream_segmented.go), which already have same-package access, don't need
+// to change at all.
+
+func (f *FFMpeg) HWCodecMP4Compatible() *VideoCodec {
+	return f.hwCodecMP4Compatible()
+}
+
+func (f *FFMpeg) HWDeviceInit(args Args, toCodec VideoCodec, fullhw bool) Args {
+	return f.hwDeviceInit(args, toCodec, fullhw)
+}
+
+func (f *FFMpeg) HWFilterInit(toCodec VideoCodec, fullhw bool) VideoFilter {
+	return f.hwFilterInit(toCodec, fullhw)
+}
